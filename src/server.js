@@ -10,6 +10,9 @@ import { relayTwiml, sayTwiml, esc } from './twiml.js';
 import { createAgentFactory } from './llm/index.js';
 import { seedDemo } from './seed.js';
 import { spoken, addDays } from './time.js';
+import { createMailer } from './mailer.js';
+import { createFrontDesk, loadDesk, greeting as deskGreeting } from './frontdesk/index.js';
+import { frontDeskRoutes } from './frontdesk/routes.js';
 
 export function createApp(config, deps = {}) {
   const log = deps.log ?? ((...a) => console.log(new Date().toISOString(), ...a));
@@ -36,8 +39,24 @@ export function createApp(config, deps = {}) {
     demoLog.push(now);
     return { to };
   };
+  // Front desk mode (APP_MODE=front-desk): the same relay pipeline answers as
+  // the ASAMENTIS sales front desk instead of the booking line.
+  let frontDesk = null;
+  let deskRoutes = null;
+  if (config.appMode === 'front-desk') {
+    const desk = deps.desk ?? loadDesk(config.deskFile);
+    if (config.mail.to) desk.summaryTo = config.mail.to;
+    if (config.deskKnowledge && !desk.knowledge) desk.knowledge = config.deskKnowledge;
+    const mailer = deps.mailer ?? createMailer(config.mail, { log });
+    frontDesk = createFrontDesk({ desk, mailer, log, now: deps.now });
+    frontDesk.multilingual = config.voice.languages.length > 0 || config.voice.transcriptionLanguage === 'multi';
+    frontDesk.mailer = mailer;
+    deskRoutes = frontDeskRoutes({ config, frontDesk, agentFactory, log });
+  }
   const wsUrl = `${config.publicUrl.replace(/^http/, 'ws')}/relay`;
-  const hints = [config.business.name, ...config.business.staff.map((s) => s.name), ...config.business.services.map((s) => s.name)]
+  const hints = (frontDesk
+    ? [frontDesk.desk.company, frontDesk.desk.owner, ...frontDesk.desk.services.map((s) => s.name)]
+    : [config.business.name, ...config.business.staff.map((s) => s.name), ...config.business.services.map((s) => s.name)])
     .map((h) => String(h).replace(/,/g, ' ').trim())
     .filter(Boolean);
 
@@ -49,7 +68,7 @@ export function createApp(config, deps = {}) {
     return twilio.validateRequest(config.twilio.authToken, sig, url, params);
   };
 
-  const server = http.createServer(async (req, res) => {
+  const handler = async (req, res) => {
     try {
       const url = new URL(req.url, 'http://local');
       const body = req.method === 'POST' ? await readBody(req) : {};
@@ -60,15 +79,29 @@ export function createApp(config, deps = {}) {
       const xml = (text) => send(200, 'text/xml', text);
 
       if (url.pathname.startsWith('/voice/') && !verify(req, body)) return send(403, 'text/plain', 'invalid signature');
+      if (deskRoutes && (await deskRoutes(req, url, body, send))) return;
 
       switch (`${req.method} ${url.pathname}`) {
         case 'GET /health':
-          return send(200, 'application/json', JSON.stringify({ ok: true, twilio: clients.mock ? 'mock' : 'live', llm: config.llm.provider }));
+          return send(200, 'application/json', JSON.stringify({ ok: true, mode: config.appMode, twilio: clients.mock ? 'mock' : 'live', llm: config.llm.provider, ...(frontDesk ? { email: frontDesk.mailer.mock ? 'mock' : 'live' } : {}) }));
 
         case 'POST /voice/incoming': {
           // A judge-triggered "call me" is an outbound call into the same
           // flow; the person on the line is then "To", not "From".
           const outbound = String(body.Direction || '').startsWith('outbound');
+          if (frontDesk) {
+            return xml(
+              relayTwiml({
+                wsUrl,
+                actionUrl: `${config.publicUrl}/voice/after`,
+                greeting: deskGreeting(frontDesk.desk),
+                voice: config.voice,
+                hints,
+                languages: config.voice.languages,
+                params: { mode: 'front-desk', caller: outbound ? body.To : body.From },
+              }),
+            );
+          }
           return xml(
             relayTwiml({
               wsUrl,
@@ -115,7 +148,7 @@ export function createApp(config, deps = {}) {
           } catch {
             handoff = {};
           }
-          if (handoff.reasonCode === 'live-agent-handoff') {
+          if (handoff.reasonCode === 'live-agent-handoff' && !frontDesk) {
             if (config.handoffNumber) return xml(sayTwiml('Connecting you to the shop now.', { dial: config.handoffNumber }));
             return xml(sayTwiml('Nobody is free to pick up right now. The shop will call you back soon. Goodbye.'));
           }
@@ -132,6 +165,7 @@ export function createApp(config, deps = {}) {
         }
 
         case 'POST /demo/waitlist-call': {
+          if (frontDesk) return send(404, 'text/plain', 'not found');
           // The judge plays the waitlisted customer: a placeholder booking is
           // made on the next open day, the judge joins the waitlist for that
           // exact time, the booking is cancelled, and the line calls the judge
@@ -174,7 +208,8 @@ export function createApp(config, deps = {}) {
       res.writeHead(500);
       res.end('error');
     }
-  });
+  };
+  const server = http.createServer(handler);
 
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
@@ -194,6 +229,7 @@ export function createApp(config, deps = {}) {
         log,
         transcript,
         silenceMs: config.silenceMs,
+        desk: frontDesk,
       });
       const entry = { callSid: null, mode: null, transcript, startedAt: new Date().toISOString() };
       calls.unshift(entry);
@@ -210,10 +246,20 @@ export function createApp(config, deps = {}) {
     });
   });
 
-  return { server, scheduler, dialer, clients, calls, wss };
+  return { server, handler, scheduler, dialer, clients, calls, wss, frontDesk };
 }
 
 function readBody(req) {
+  // Serverless hosts (e.g. Vercel) may have parsed the body already.
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return Promise.resolve(req.body);
+    const text = String(req.body);
+    try {
+      return Promise.resolve(JSON.parse(text));
+    } catch {
+      return Promise.resolve(Object.fromEntries(new URLSearchParams(text)));
+    }
+  }
   return new Promise((resolve, reject) => {
     let data = '';
     req.on('data', (c) => {

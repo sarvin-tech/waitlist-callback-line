@@ -3,7 +3,7 @@
 // Text tokens are forwarded as they arrive so the caller hears the first words
 // while the rest of the reply is still being generated.
 export class OpenAICompatibleAgent {
-  constructor({ apiKey, baseUrl, model, temperature = 0.3, fetchImpl = fetch }) {
+  constructor({ apiKey, baseUrl, model, temperature = 0.3, reasoningEffort = '', fetchImpl = fetch }) {
     if (!apiKey) throw new Error('LLM_API_KEY is not set');
     this.apiKey = apiKey;
     this.baseUrl = (baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
@@ -12,19 +12,30 @@ export class OpenAICompatibleAgent {
     this.models = String(model || '').split(',').map((m) => m.trim()).filter(Boolean);
     this.model = this.models[0];
     this.temperature = temperature;
+    // Optional, for models that think before answering: "low" keeps replies fast.
+    this.reasoningEffort = reasoningEffort;
     this.fetch = fetchImpl;
   }
 
-  async complete(args) {
+  async complete(args, retried = false) {
     const models = this.models.length ? this.models : [this.model];
     let lastErr;
     for (const model of models) {
       try {
-        return await this.completeWith(model, args);
+        const out = await this.completeWith(model, args);
+        this.lastModel = model;
+        return out;
       } catch (err) {
         lastErr = err;
         if (err.status !== 429 || args.signal?.aborted) throw err;
       }
+    }
+    // Every model is rate limited. Free tiers reset within seconds, so wait
+    // once if the API says the wait is short.
+    const wait = retryAfterMs(lastErr?.message);
+    if (!retried && wait !== null && wait <= 4000) {
+      await new Promise((r) => setTimeout(r, wait + 100));
+      if (!args.signal?.aborted) return this.complete(args, true);
     }
     throw lastErr;
   }
@@ -38,13 +49,14 @@ export class OpenAICompatibleAgent {
         model,
         temperature: this.temperature,
         stream: true,
+        ...(this.reasoningEffort ? { reasoning_effort: this.reasoningEffort } : {}),
         messages,
         tools: tools.map((t) => ({ type: 'function', function: t })),
       }),
     });
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      const err = new Error(`LLM request failed: ${res.status} ${text.slice(0, 200)}`);
+      const err = new Error(`LLM request failed: ${res.status} ${text.slice(0, 400)}`);
       err.status = res.status;
       throw err;
     }
@@ -90,6 +102,13 @@ export class OpenAICompatibleAgent {
     }));
     return { content, toolCalls };
   }
+}
+
+// "Please try again in 1.234s" / "in 850ms" -> milliseconds, or null.
+export function retryAfterMs(message = '') {
+  const m = String(message).match(/try again in (\d+(?:\.\d+)?)(ms|s)/i);
+  if (!m) return null;
+  return Math.ceil(Number(m[1]) * (m[2].toLowerCase() === 's' ? 1000 : 1));
 }
 
 function safeJson(s) {

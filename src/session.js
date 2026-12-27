@@ -7,7 +7,7 @@ const MAX_TOOL_ROUNDS = 5;
 // WebSocket (setup / prompt / interrupt / dtmf / error) and sends back
 // streamed text tokens, or an "end" message to hand the call back to TwiML.
 export class CallSession {
-  constructor({ send, scheduler, dialer, messages, agentFactory, log = () => {}, transcript = null, silenceMs = 0, timers = { setTimeout, clearTimeout } }) {
+  constructor({ send, scheduler, dialer, messages, agentFactory, log = () => {}, transcript = null, silenceMs = 0, timers = { setTimeout, clearTimeout }, desk = null, channel = 'phone' }) {
     this.send = send;
     this.scheduler = scheduler;
     this.dialer = dialer;
@@ -26,6 +26,14 @@ export class CallSession {
     this.timers = timers;
     this.silenceTimer = null;
     this.silenceCount = 0;
+    // Front-desk flavour (src/frontdesk): different prompt, tools and an
+    // emailed summary when the conversation ends. Null = booking line.
+    this.desk = desk;
+    this.channel = channel;
+    this.lead = null;
+    this.startedAt = new Date().toISOString();
+    this.callerLang = null;
+    this.langPending = true; // next token starts a new reply
   }
 
   async handle(raw) {
@@ -41,6 +49,9 @@ export class CallSession {
         return this.onSetup(msg);
       case 'prompt':
         this.clearSilence();
+        // With transcriptionLanguage="multi" each prompt carries the language
+        // the caller spoke; the front desk answers in it (see speak()).
+        if (msg.lang) this.callerLang = msg.lang;
         if (msg.last === false) return; // partial transcript; wait for the full turn
         return this.onUserText(msg.voicePrompt ?? '');
       case 'dtmf':
@@ -60,6 +71,7 @@ export class CallSession {
   onSetup(msg) {
     const params = msg.customParameters ?? {};
     this.callSid = msg.callSid;
+    if (this.desk) return this.onDeskSetup(msg, params);
     this.mode = params.mode === 'waitlist-offer' ? 'waitlist-offer' : 'inbound';
     this.offerId = params.offerId ?? null;
     this.offer = this.offerId ? this.dialer?.get(this.offerId) : null;
@@ -95,6 +107,27 @@ export class CallSession {
     this.armSilence(params.greeting ?? '');
   }
 
+  onDeskSetup(msg, params) {
+    const d = this.desk;
+    this.mode = d.mode;
+    this.callerPhone = params.caller || msg.from || null;
+    if (!this.callerPhone || /anonymous|restricted|unknown/i.test(this.callerPhone)) this.callerPhone = null;
+    this.tools = d.tools();
+    this.runner = d.runner(this, this.lead);
+    this.lead = this.runner.lead;
+    this.agent = this.agentFactory({ mode: d.mode, desk: d.desk, today: d.today });
+    this.history = [{ role: 'system', content: d.prompt({ today: d.today(), callerPhone: this.callerPhone, channel: this.channel }) }];
+    if (params.greeting) this.history.push({ role: 'assistant', content: params.greeting });
+    this.record('agent', params.greeting ?? '(greeting)');
+    this.armSilence(params.greeting ?? '');
+  }
+
+  // Front desk: email the lead summary once, when the conversation is over.
+  async summarise() {
+    if (!this.desk || !this.lead) return null;
+    return this.desk.sendSummary({ lead: this.lead, transcript: this.transcript, callerPhone: this.callerPhone, channel: this.channel, startedAt: this.startedAt });
+  }
+
   async onUserText(text) {
     if (this.ended || !this.agent) return;
     const trimmed = text.trim();
@@ -112,6 +145,9 @@ export class CallSession {
     }
     this.record('caller', trimmed);
     this.history.push({ role: 'user', content: trimmed });
+    // Front desk: rebuild the system prompt so it carries the details that
+    // fit what the caller has said so far.
+    if (this.desk) this.history[0].content = this.desk.prompt({ today: this.desk.today(), callerPhone: this.callerPhone, channel: this.channel, transcript: this.transcript, lead: this.lead });
     const controller = new AbortController();
     const done = this.runTurn(controller.signal).catch((err) => {
       if (controller.signal.aborted) return;
@@ -127,6 +163,7 @@ export class CallSession {
   }
 
   async runTurn(signal) {
+    let spokenRounds = 0;
     for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
       let spokenText = '';
       this.currentReply = '';
@@ -136,6 +173,9 @@ export class CallSession {
         signal,
         onToken: (tok) => {
           if (signal.aborted) return;
+          // Front desk: one reply per turn, plus one more only to recover
+          // from a tool error; and never a run of dots.
+          if (this.desk && (spokenRounds >= 2 || (/^\s*\.+\s*$/.test(tok) && /\.\.\.\s*$/.test(spokenText)))) return;
           spokenText += tok;
           this.currentReply = spokenText;
           this.speak(tok, false);
@@ -143,10 +183,12 @@ export class CallSession {
       });
       if (signal.aborted) return;
       if (spokenText) {
+        spokenRounds += 1;
         this.speak('', true);
         this.lastSpoken = spokenText;
       }
       this.currentReply = '';
+      if (!content && !toolCalls.length) break;
       const reply = { role: 'assistant', content: content || null };
       if (toolCalls.length) {
         reply.tool_calls = toolCalls.map((c) => ({
@@ -159,10 +201,12 @@ export class CallSession {
       if (content) this.record('agent', content);
       if (!toolCalls.length) break;
 
+      let allQuietOk = true;
       for (const call of toolCalls) {
         const result = await this.runner.run(call.name, call.arguments);
         this.record('tool', `${call.name} ${JSON.stringify(call.arguments ?? {})} -> ${result.ok ? 'ok' : result.error}`);
         this.history.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+        if (!result.ok || !this.desk?.quietTools?.includes(call.name)) allQuietOk = false;
       }
       if (signal.aborted) return;
       // end_call / transfer: let the last words finish, then hand back to Twilio.
@@ -170,6 +214,10 @@ export class CallSession {
         this.finish();
         return;
       }
+      // Front desk: the reply was already spoken and the tools only recorded
+      // details, so there is nothing new to say. Skipping the extra model
+      // round avoids saying things twice (and halves the tokens used).
+      if (spokenText && allQuietOk) break;
     }
     if (this.pendingEnd) this.finish();
   }
@@ -208,6 +256,7 @@ export class CallSession {
     this.clearSilence();
     if (this.turn) this.turn.controller.abort();
     this.ended = true;
+    return this.summarise();
   }
 
   armSilence(lastText) {
@@ -231,8 +280,9 @@ export class CallSession {
     if (this.ended || this.turn) return;
     this.silenceCount += 1;
     if (this.silenceCount === 1) {
-      const nudge =
-        this.mode === 'waitlist-offer'
+      const nudge = this.desk
+        ? this.desk.nudge
+        : this.mode === 'waitlist-offer'
           ? `Are you still there? Would you like the ${this.offer?.spokenTime ?? 'open'} spot? Say yes or no, or press 1 for yes and 2 for no.`
           : 'Are you still there? I can book, move or cancel an appointment for you.';
       this.say(nudge);
@@ -242,7 +292,7 @@ export class CallSession {
     }
     // Second silence: say goodbye and hang up. For a waitlist offer this is a
     // call that ended without a yes, so the status callback moves the slot on.
-    this.say("I'll let you go for now. Call back any time. Goodbye.");
+    this.say(this.desk ? this.desk.goodbye : "I'll let you go for now. Call back any time. Goodbye.");
     this.record('event', 'caller silent twice, ending call');
     this.pendingEnd = { reasonCode: 'done', reason: 'caller silent' };
     this.finish();
@@ -262,10 +312,16 @@ export class CallSession {
     this.ended = true;
     this.send({ type: 'end', handoffData: JSON.stringify(this.pendingEnd ?? { reasonCode: 'done' }) });
     this.record('event', `call handed back: ${this.pendingEnd?.reasonCode ?? 'done'}`);
+    this.summaryDone = this.summarise();
   }
 
   speak(token, last) {
-    this.send({ type: 'text', token, last, interruptible: true, preemptible: true });
+    const msg = { type: 'text', token, last, interruptible: true, preemptible: true };
+    // The language tag on a reply's first token sets the voice for that reply.
+    if (this.desk?.multilingual && this.callerLang && token && this.langPending) msg.lang = this.callerLang;
+    if (token) this.langPending = false;
+    if (last) this.langPending = true;
+    this.send(msg);
   }
 
   record(who, text) {

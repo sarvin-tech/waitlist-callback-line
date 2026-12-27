@@ -4,3 +4,6 @@ node_modules/
 !.env.example
 *.log
 data/business.json
+# Private front-desk knowledge: never commit
+private/
+selftest-results/
