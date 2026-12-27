@@ -1,0 +1,31 @@
+{
+  "name": "Northside Barbers",
+  "timezone": "Europe/Istanbul",
+  "slotStepMinutes": 30,
+  "bookingHorizonDays": 21,
+  "outboundCallWindow": ["09:00", "20:00"],
+  "hours": {
+    "mon": ["09:00", "19:00"],
+    "tue": ["09:00", "19:00"],
+    "wed": ["09:00", "19:00"],
+    "thu": ["09:00", "19:00"],
+    "fri": ["09:00", "20:00"],
+    "sat": ["10:00", "17:00"],
+    "sun": null
+  },
+  "services": [
+    { "id": "haircut", "name": "Haircut", "minutes": 30, "price": "400 TRY" },
+    { "id": "beard", "name": "Beard trim", "minutes": 30, "price": "250 TRY" },
+    { "id": "haircut-beard", "name": "Haircut and beard", "minutes": 60, "price": "600 TRY" },
+    { "id": "kids-cut", "name": "Kids haircut", "minutes": 30, "price": "300 TRY" }
+  ],
+  "staff": [
+    { "id": "emre", "name": "Emre", "services": ["haircut", "beard", "haircut-beard", "kids-cut"] },
+    { "id": "lina", "name": "Lina", "services": ["haircut", "kids-cut"] }
+  ],
+  "policies": {
+    "cancellation": "Free cancellation up to 2 hours before the appointment.",
+    "address": "Example Street 12 (demo business, not a real shop)",
+    "parking": "Street parking only."
+  }
+}

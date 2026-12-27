@@ -1,0 +1,18 @@
+{
+  "name": "waitlist-voice-booking-line",
+  "version": "0.1.0",
+  "description": "Phone booking line for small businesses that books, reschedules and cancels by voice, then calls the waitlist to refill freed slots. Built on Twilio Conversation Relay.",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "simulate": "node scripts/simulate-call.js",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "twilio": "^5.4.0",
+    "ws": "^8.18.0"
+  }
+}
