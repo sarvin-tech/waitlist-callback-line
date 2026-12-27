@@ -27,3 +27,27 @@ test('does not fall back on other errors', async () => {
   const agent = new OpenAICompatibleAgent({ apiKey: 'k', model: 'a,b', fetchImpl });
   await assert.rejects(agent.complete({ messages: [], tools: [] }), /401/);
 });
+
+test('reads the wait from a rate-limit message', async () => {
+  const { retryAfterMs } = await import('../src/llm/openaiCompatible.js');
+  assert.equal(retryAfterMs('Rate limit reached. Please try again in 1.25s. Need more tokens?'), 1250);
+  assert.equal(retryAfterMs('Please try again in 850ms'), 850);
+  assert.equal(retryAfterMs('bad key'), null);
+});
+
+test('falls back to a second provider when the first is rate limited', async () => {
+  const { createAgentFactory } = await import('../src/llm/index.js');
+  const hosts = [];
+  const fetchImpl = async (url) => {
+    hosts.push(new URL(url).host);
+    if (url.startsWith('https://a.example')) return { ok: false, status: 429, text: async () => 'daily limit, try again in 20m' };
+    return sse('from b');
+  };
+  const factory = createAgentFactory({
+    provider: 'openai-compatible', apiKey: 'k1', baseUrl: 'https://a.example/v1', model: 'm1', fetchImpl,
+    fallback: { apiKey: 'k2', baseUrl: 'https://b.example/v1', model: 'm2' },
+  });
+  const out = await factory({}).complete({ messages: [], tools: [] });
+  assert.equal(out.content, 'from b');
+  assert.deepEqual(hosts, ['a.example', 'b.example']);
+});

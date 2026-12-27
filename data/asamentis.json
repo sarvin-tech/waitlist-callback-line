@@ -1,0 +1,168 @@
+{
+  "company": "ASAMENTIS",
+  "owner": "Sarvin",
+  "ownerFull": "Sarvin Behyad",
+  "ownerRole": "founder and senior full-stack engineer, with about 10 years of building software",
+  "assistantName": "Sarvin's assistant at ASAMENTIS",
+  "about": "ASAMENTIS is a boutique software house in Ankara, Türkiye, serving clients worldwide. Fixed price before any code, progress you can test, clear written communication in English and Turkish.",
+  "website": "asamentis.com",
+  "contactEmail": "hello@asamentis.com",
+  "timezone": "Europe/Istanbul",
+  "summaryTo": "sarviin.behyad@gmail.com",
+  "replyWithin": "one business day",
+  "services": [
+    {
+      "id": "uae-readiness-check",
+      "group": "uae-einvoicing",
+      "name": "UAE e-invoicing readiness check",
+      "price": "$290 fixed",
+      "for": "UAE businesses, and accounting or tax firms that serve them",
+      "what": "We look at a real export and about ten sample invoices from the client's accounting system, check them against the official PINT AE rules, and send a written report of every gap and what it takes to fix it.",
+      "next": "Delivered in writing within 3 business days, white-label for accounting firms. Usually the first step before a connector.",
+      "keywords": [
+        "uae",
+        "e-invoic",
+        "einvoic",
+        "invoice",
+        "pint",
+        "fta",
+        "emirates",
+        "dubai",
+        "abu dhabi",
+        "asp"
+      ]
+    },
+    {
+      "id": "pint-ae-connector",
+      "group": "uae-einvoicing",
+      "name": "PINT AE connector",
+      "price": "from $950",
+      "for": "UAE businesses whose invoicing or ERP system must send invoices through an accredited service provider",
+      "what": "We connect your invoicing or ERP system to your accredited service provider so invoices go out in PINT AE format, with tests and a written handover.",
+      "next": "Exact price is fixed in a written scope after the readiness check or a written consultation.",
+      "keywords": [
+        "connector",
+        "integration",
+        "erp",
+        "connect",
+        "api"
+      ]
+    },
+    {
+      "id": "zatca-integration",
+      "group": "zatca",
+      "name": "ZATCA Phase 2 (Wave 25) integration",
+      "price": "from $990 per system",
+      "for": "Saudi businesses, and accountants with Wave 25 clients, whose invoicing system must connect to Fatoora",
+      "what": "We add the Phase 2 layer to the client's invoicing system: XML, signing, QR code, clearance and reporting, tested in ZATCA's test environment, then onboarding and go-live, white-label.",
+      "next": "About 3 weeks from kickoff. Fixed price confirmed in writing after a short review.",
+      "keywords": [
+        "zatca",
+        "saudi",
+        "ksa",
+        "fatoora",
+        "riyadh",
+        "jeddah",
+        "wave 25",
+        "phase 2"
+      ]
+    },
+    {
+      "id": "ai-act-art50",
+      "group": "ai-act",
+      "name": "EU AI Act Article 50 marking build",
+      "price": "€1,290 per product",
+      "for": "AI products, and AI-compliance consultants who advise them",
+      "what": "We build the AI-interaction notice and machine-readable marking of generated content (signed provenance, image watermark, a verify check, tests) into one product's code.",
+      "next": "10 business days after repository and staging access. Consultants who bring a client get 20% off.",
+      "keywords": [
+        "ai act",
+        "article 50",
+        "art 50",
+        "watermark",
+        "c2pa",
+        "provenance",
+        "eu ai",
+        "deepfake"
+      ]
+    },
+    {
+      "id": "clinic-lead-pilot",
+      "group": "clinic",
+      "name": "WhatsApp lead follow-up pilot for dental-tourism clinics",
+      "price": "$390 for a 30-day pilot",
+      "for": "dental and dental-tourism clinics that get enquiries from ads, their website or Instagram",
+      "what": "Every new enquiry gets a fast first reply on WhatsApp and polite follow-ups until the patient books a consultation or says no. The clinic sees every conversation and every lead.",
+      "next": "Start with the 30-day pilot; continue only if it works for you.",
+      "keywords": [
+        "dental",
+        "dentist",
+        "clinic",
+        "patient",
+        "whatsapp",
+        "lead",
+        "enquir",
+        "inquir",
+        "veneer",
+        "implant",
+        "tourism"
+      ]
+    },
+    {
+      "id": "second-pass-audit",
+      "group": "second-pass",
+      "name": "Second Pass app audit",
+      "price": "$249 fixed",
+      "for": "founders with an app built quickly, by a freelancer or with code-generation tools, that is unfinished or unsafe to launch",
+      "what": "A written review of your app: security holes, bugs, what breaks first, and what to fix in which order.",
+      "next": "Delivered in writing. Fixes are quoted separately and never required.",
+      "keywords": [
+        "app",
+        "bug",
+        "broken",
+        "fix",
+        "rescue",
+        "audit",
+        "security",
+        "launch",
+        "website",
+        "code",
+        "supabase",
+        "firebase",
+        "next.js",
+        "unfinished",
+        "crash"
+      ]
+    },
+    {
+      "id": "second-pass-fix",
+      "group": "second-pass",
+      "name": "Second Pass single fix",
+      "price": "$690 fixed",
+      "for": "an app with one clearly defined problem",
+      "what": "One defined problem fixed properly, tested and explained in writing.",
+      "next": "",
+      "keywords": []
+    },
+    {
+      "id": "second-pass-sprint",
+      "group": "second-pass",
+      "name": "Second Pass launch sprint",
+      "price": "$2,400 fixed",
+      "for": "an app that needs to be made production-ready and launched",
+      "what": "We make the app production-ready: security, the critical bugs, tests, deployment and a written handover.",
+      "next": "",
+      "keywords": []
+    }
+  ],
+  "consultation": {
+    "name": "written consultation",
+    "price": "$149",
+    "what": "You send your question and any documents. Sarvin replies with a written review and clear recommendations within 2 business days. The fee is credited in full if you go ahead with a project.",
+    "how": "After this call Sarvin emails a short written scope and a secure payment link."
+  },
+  "facts": [
+    "UAE e-invoicing: businesses with revenue below AED 50 million must appoint an accredited service provider by 31 March 2027 and go live by 1 July 2027. At or above AED 50 million: go live by 1 January 2027. Business-to-consumer sales are outside the system for now.",
+    "Saudi ZATCA Wave 25: taxpayers whose VAT-able revenue exceeded SAR 187,500 in any year 2022 to 2025; ZATCA notifies them to integrate with Fatoora by 1 February 2027."
+  ]
+}
