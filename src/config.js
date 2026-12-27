@@ -32,5 +32,8 @@ export function loadConfig(env = process.env) {
     },
     handoffNumber: env.HANDOFF_PHONE_NUMBER || '',
     demoToken: env.DEMO_TOKEN || '',
+    // How long the caller may stay silent before the agent checks in (ms,
+    // plus the time it takes to say the last reply). 0 turns it off.
+    silenceMs: env.SILENCE_TIMEOUT_MS === undefined ? 8000 : Number(env.SILENCE_TIMEOUT_MS) || 0,
   };
 }

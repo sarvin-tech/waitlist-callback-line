@@ -35,6 +35,7 @@ test('incoming call TwiML connects Conversation Relay to our WebSocket', async (
   assert.match(xml, /interruptible="any"/);
   assert.match(xml, /dtmfDetection="true"/);
   assert.match(xml, /welcomeGreeting="Hi, thanks for calling Northside Barbers/);
+  assert.match(xml, /hints="Northside Barbers,Emre,Lina,Haircut/);
   await stop();
 });
 

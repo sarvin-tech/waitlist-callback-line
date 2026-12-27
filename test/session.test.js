@@ -160,3 +160,99 @@ test('a failing model gets a spoken apology, not dead air', async () => {
   await h.say('hello');
   assert.match(h.spokenTurns().at(-1), /problem on my side/);
 });
+
+// Manual timers so silence handling can be tested without waiting.
+function fakeTimers() {
+  const pending = new Set();
+  return {
+    pending,
+    setTimeout: (fn, ms) => { const t = { fn, ms }; pending.add(t); return t; },
+    clearTimeout: (t) => pending.delete(t),
+    fire() { const [t] = pending; pending.delete(t); t.fn(); },
+  };
+}
+
+test('a silent caller is nudged once, then the call ends politely', async () => {
+  const timers = fakeTimers();
+  const scheduler = makeScheduler();
+  const sent = [];
+  const session = new CallSession({ send: (m) => sent.push(m), scheduler, dialer: null, messages: new MockMessages(), agentFactory: createAgentFactory({ provider: 'scripted' }), silenceMs: 5000, timers });
+  await session.handle({ type: 'setup', callSid: 'CA1', from: '+1555', to: '+1999', customParameters: { mode: 'inbound', greeting: 'Hi, how can I help?' } });
+  assert.equal(timers.pending.size, 1);
+  assert.ok([...timers.pending][0].ms > 5000, 'clock starts after the greeting has been spoken');
+  timers.fire();
+  assert.match(sent.at(-1).token, /Are you still there/);
+  assert.equal(sent.at(-1).last, true);
+  timers.fire();
+  assert.match(sent.at(-2).token, /Goodbye/);
+  assert.equal(sent.at(-1).type, 'end');
+  assert.equal(timers.pending.size, 0);
+});
+
+test('speaking resets the silence clock', async () => {
+  const timers = fakeTimers();
+  const scheduler = makeScheduler();
+  const sent = [];
+  const session = new CallSession({ send: (m) => sent.push(m), scheduler, dialer: null, messages: new MockMessages(), agentFactory: createAgentFactory({ provider: 'scripted' }), silenceMs: 5000, timers });
+  await session.handle({ type: 'setup', callSid: 'CA1', from: '+1555', to: '+1999', customParameters: { mode: 'inbound', greeting: 'Hi' } });
+  timers.fire(); // nudge
+  await session.handle({ type: 'prompt', voicePrompt: 'haircut tomorrow afternoon', last: true });
+  assert.equal(session.silenceCount, 0);
+  assert.equal(timers.pending.size, 1, 'one fresh timer after the reply');
+  session.close();
+  assert.equal(timers.pending.size, 0, 'hang-up clears the timer');
+});
+
+test('barge-in during a tool call keeps tool results next to their request', async () => {
+  // Model asks for a tool; while the tool runs, the caller speaks again.
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let n = 0;
+  const agent = {
+    async complete() {
+      n += 1;
+      if (n === 1) return { content: '', toolCalls: [{ id: 't1', name: 'find_open_slots', arguments: { service_id: 'haircut', date: '2027-01-12' } }] };
+      return { content: 'Okay.', toolCalls: [] };
+    },
+  };
+  const h = harness({ agentFactory: () => agent });
+  await h.setup();
+  const first = h.say('haircut tomorrow');
+  // Slow the tool down so the second prompt lands while it runs.
+  const runner = h.session.runner;
+  const orig = runner.run.bind(runner);
+  runner.run = async (...a) => { await gate; return orig(...a); };
+  await new Promise((r) => setImmediate(r));
+  const second = h.say('actually make it Wednesday');
+  release();
+  await Promise.all([first, second]);
+  const roles = h.session.history.map((m) => m.role);
+  const callIdx = h.session.history.findIndex((m) => m.tool_calls);
+  assert.equal(roles[callIdx + 1], 'tool', 'tool result follows the tool call');
+  assert.equal(h.session.history[callIdx + 2].content, 'actually make it Wednesday');
+});
+
+test('interrupting a reply that is still streaming keeps only what was heard', async () => {
+  let release;
+  const agent = {
+    complete({ onToken, signal }) {
+      onToken('I have 12 PM, ');
+      onToken('12:30 PM and 1 PM.');
+      return new Promise((resolve, reject) => {
+        release = () => resolve({ content: 'I have 12 PM, 12:30 PM and 1 PM.', toolCalls: [] });
+        signal.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    },
+  };
+  const h = harness({ agentFactory: () => agent });
+  await h.setup();
+  h.session.history.push({ role: 'assistant', content: 'An older reply' });
+  const turn = h.say('haircut tomorrow');
+  await new Promise((r) => setImmediate(r));
+  await h.session.handle({ type: 'interrupt', utteranceUntilInterrupt: 'I have 12 PM,' });
+  await turn;
+  const assistants = h.session.history.filter((m) => m.role === 'assistant').map((m) => m.content);
+  assert.ok(assistants.includes('An older reply'), 'older replies are left alone');
+  assert.equal(assistants.at(-1), 'I have 12 PM, [interrupted by caller]');
+  void release;
+});

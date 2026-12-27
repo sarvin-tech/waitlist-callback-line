@@ -7,7 +7,7 @@ const MAX_TOOL_ROUNDS = 5;
 // WebSocket (setup / prompt / interrupt / dtmf / error) and sends back
 // streamed text tokens, or an "end" message to hand the call back to TwiML.
 export class CallSession {
-  constructor({ send, scheduler, dialer, messages, agentFactory, log = () => {}, transcript = null }) {
+  constructor({ send, scheduler, dialer, messages, agentFactory, log = () => {}, transcript = null, silenceMs = 0, timers = { setTimeout, clearTimeout } }) {
     this.send = send;
     this.scheduler = scheduler;
     this.dialer = dialer;
@@ -19,6 +19,13 @@ export class CallSession {
     this.turn = null; // { controller, done }
     this.pendingEnd = null;
     this.ended = false;
+    this.currentReply = ''; // text streamed in the round that is still running
+    // Caller silence: Conversation Relay only reports speech, so a caller who
+    // says nothing would otherwise leave the line open forever. 0 = off.
+    this.silenceMs = silenceMs;
+    this.timers = timers;
+    this.silenceTimer = null;
+    this.silenceCount = 0;
   }
 
   async handle(raw) {
@@ -33,11 +40,14 @@ export class CallSession {
       case 'setup':
         return this.onSetup(msg);
       case 'prompt':
+        this.clearSilence();
         if (msg.last === false) return; // partial transcript; wait for the full turn
         return this.onUserText(msg.voicePrompt ?? '');
       case 'dtmf':
+        this.clearSilence();
         return this.onUserText(`[caller pressed ${msg.digit}]`);
       case 'interrupt':
+        this.clearSilence();
         return this.onInterrupt(msg);
       case 'error':
         this.log('relay error', msg.description);
@@ -80,14 +90,24 @@ export class CallSession {
     ];
     if (params.greeting) this.history.push({ role: 'assistant', content: params.greeting });
     this.record('agent', params.greeting ?? '(greeting)');
+    this.armSilence(params.greeting ?? '');
   }
 
   async onUserText(text) {
     if (this.ended || !this.agent) return;
     const trimmed = text.trim();
     if (!trimmed) return;
-    // A new turn replaces any reply still being generated.
-    if (this.turn) this.turn.controller.abort();
+    this.silenceCount = 0;
+    // A new turn replaces any reply still being generated. Wait for the old
+    // turn to unwind first: if it was in the middle of running tools, their
+    // results must land in the history right after the assistant message that
+    // asked for them, or chat APIs reject the next request.
+    if (this.turn) {
+      const old = this.turn;
+      old.controller.abort();
+      await old.done;
+      if (this.ended) return;
+    }
     this.record('caller', trimmed);
     this.history.push({ role: 'user', content: trimmed });
     const controller = new AbortController();
@@ -98,12 +118,16 @@ export class CallSession {
     });
     this.turn = { controller, done };
     await done;
-    if (this.turn?.controller === controller) this.turn = null;
+    if (this.turn?.controller === controller) {
+      this.turn = null;
+      if (!controller.signal.aborted && !this.ended) this.armSilence(this.lastSpoken ?? '');
+    }
   }
 
   async runTurn(signal) {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
       let spokenText = '';
+      this.currentReply = '';
       const { content, toolCalls } = await this.agent.complete({
         messages: this.history,
         tools: this.tools,
@@ -111,11 +135,16 @@ export class CallSession {
         onToken: (tok) => {
           if (signal.aborted) return;
           spokenText += tok;
+          this.currentReply = spokenText;
           this.speak(tok, false);
         },
       });
       if (signal.aborted) return;
-      if (spokenText) this.speak('', true);
+      if (spokenText) {
+        this.speak('', true);
+        this.lastSpoken = spokenText;
+      }
+      this.currentReply = '';
       const assistant = { role: 'assistant', content: content || null };
       if (toolCalls.length) {
         assistant.tool_calls = toolCalls.map((c) => ({
@@ -144,14 +173,25 @@ export class CallSession {
   }
 
   onInterrupt(msg) {
-    if (this.turn) this.turn.controller.abort();
-    // Trim the last thing we "said" to what the caller actually heard, so the
-    // model doesn't think the caller heard the whole reply.
-    for (let i = this.history.length - 1; i >= 0; i -= 1) {
-      const m = this.history[i];
-      if (m.role === 'assistant' && m.content) {
-        m.content = `${msg.utteranceUntilInterrupt ?? ''} [interrupted by caller]`.trim();
-        break;
+    const heard = `${msg.utteranceUntilInterrupt ?? ''} [interrupted by caller]`.trim();
+    if (this.turn && this.currentReply) {
+      // The reply was still streaming, so it is not in the history yet: the
+      // aborted round drops it. Keep only the part the caller actually heard.
+      this.turn.controller.abort();
+      this.currentReply = '';
+      this.history.push({ role: 'assistant', content: heard });
+    } else {
+      if (this.turn) this.turn.controller.abort();
+      // Trim the last thing we "said" to what the caller actually heard, so
+      // the model doesn't think the caller heard the whole reply. Only look
+      // back to the caller's last message, never at older replies.
+      for (let i = this.history.length - 1; i >= 0; i -= 1) {
+        const m = this.history[i];
+        if (m.role === 'user') break;
+        if (m.role === 'assistant' && m.content) {
+          m.content = heard;
+          break;
+        }
       }
     }
     this.record('event', `caller interrupted after "${msg.utteranceUntilInterrupt ?? ''}"`);
@@ -161,8 +201,62 @@ export class CallSession {
     this.pendingEnd = handoff;
   }
 
+  // The caller hung up (WebSocket closed): stop generating and stop timers.
+  close() {
+    this.clearSilence();
+    if (this.turn) this.turn.controller.abort();
+    this.ended = true;
+  }
+
+  armSilence(lastText) {
+    this.clearSilence();
+    if (!this.silenceMs || this.ended) return;
+    // Rough time the text-to-speech needs to say our last words (~150 words a
+    // minute), so the clock starts when the caller has actually heard them.
+    const words = String(lastText).split(/\s+/).filter(Boolean).length;
+    const delay = this.silenceMs + words * 400;
+    this.silenceTimer = this.timers.setTimeout(() => this.onSilence(), delay);
+    this.silenceTimer?.unref?.();
+  }
+
+  clearSilence() {
+    if (this.silenceTimer) this.timers.clearTimeout(this.silenceTimer);
+    this.silenceTimer = null;
+  }
+
+  onSilence() {
+    this.silenceTimer = null;
+    if (this.ended || this.turn) return;
+    this.silenceCount += 1;
+    if (this.silenceCount === 1) {
+      const nudge =
+        this.mode === 'waitlist-offer'
+          ? `Are you still there? Would you like the ${this.offer?.spokenTime ?? 'open'} spot? Say yes or no, or press 1 for yes and 2 for no.`
+          : 'Are you still there? I can book, move or cancel an appointment for you.';
+      this.say(nudge);
+      this.record('event', 'caller silent, nudged');
+      this.armSilence(nudge);
+      return;
+    }
+    // Second silence: say goodbye and hang up. For a waitlist offer this is a
+    // call that ended without a yes, so the status callback moves the slot on.
+    this.say("I'll let you go for now. Call back any time. Goodbye.");
+    this.record('event', 'caller silent twice, ending call');
+    this.pendingEnd = { reasonCode: 'done', reason: 'caller silent' };
+    this.finish();
+  }
+
+  // Speak a complete line that did not come from the model, and keep it in the
+  // history so the model knows it was said.
+  say(text) {
+    this.speak(text, true);
+    this.history.push({ role: 'assistant', content: text });
+    this.record('agent', text);
+  }
+
   finish() {
     if (this.ended) return;
+    this.clearSilence();
     this.ended = true;
     this.send({ type: 'end', handoffData: JSON.stringify(this.pendingEnd ?? { reasonCode: 'done' }) });
     this.record('event', `call handed back: ${this.pendingEnd?.reasonCode ?? 'done'}`);

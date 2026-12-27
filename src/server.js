@@ -20,6 +20,9 @@ export function createApp(config, deps = {}) {
   const calls = []; // { callSid, mode, transcript }
   const demoCalls = new Map(); // phone -> last trigger time
   const wsUrl = `${config.publicUrl.replace(/^http/, 'ws')}/relay`;
+  const hints = [config.business.name, ...config.business.staff.map((s) => s.name), ...config.business.services.map((s) => s.name)]
+    .map((h) => String(h).replace(/,/g, ' ').trim())
+    .filter(Boolean);
 
   const verify = (req, params) => {
     if (!config.validateSignatures) return true;
@@ -52,6 +55,7 @@ export function createApp(config, deps = {}) {
               actionUrl: `${config.publicUrl}/voice/after`,
               greeting: `Hi, thanks for calling ${config.business.name}. I can book, move or cancel an appointment. How can I help?`,
               voice: config.voice,
+              hints,
               params: { mode: 'inbound' },
             }),
           );
@@ -69,6 +73,7 @@ export function createApp(config, deps = {}) {
               actionUrl: `${config.publicUrl}/voice/after`,
               greeting: `Hi ${offer.customerName}, this is ${config.business.name}. You are on our waitlist, and a ${service.toLowerCase()} spot just opened on ${spoken(offer.slot.start)}. Would you like it?`,
               voice: config.voice,
+              hints,
               params: { mode: 'waitlist-offer', offerId: offer.id },
             }),
           );
@@ -146,6 +151,7 @@ export function createApp(config, deps = {}) {
         agentFactory,
         log,
         transcript,
+        silenceMs: config.silenceMs,
       });
       const entry = { callSid: null, mode: null, transcript, startedAt: new Date().toISOString() };
       calls.unshift(entry);
@@ -155,7 +161,10 @@ export function createApp(config, deps = {}) {
         entry.callSid ??= session.callSid;
         entry.mode ??= session.mode;
       });
-      ws.on('close', () => log('call socket closed', session.callSid));
+      ws.on('close', () => {
+        session.close();
+        log('call socket closed', session.callSid);
+      });
     });
   });
 

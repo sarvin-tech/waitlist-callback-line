@@ -15,7 +15,7 @@ function attrs(obj) {
 }
 
 // <Connect><ConversationRelay> - hands the live call to our WebSocket.
-export function relayTwiml({ wsUrl, actionUrl, greeting, voice, params = {} }) {
+export function relayTwiml({ wsUrl, actionUrl, greeting, voice, params = {}, hints = [] }) {
   const relayAttrs = attrs({
     url: wsUrl,
     welcomeGreeting: greeting,
@@ -28,6 +28,8 @@ export function relayTwiml({ wsUrl, actionUrl, greeting, voice, params = {} }) {
     reportInputDuringAgentSpeech: 'speech',
     ignoreBackchannel: 'true',
     dtmfDetection: 'true',
+    // Names the speech recogniser would otherwise mishear (staff, services).
+    hints: hints.length ? hints.join(',') : undefined,
   });
   const paramXml = Object.entries({ ...params, greeting })
     .filter(([, v]) => v)
