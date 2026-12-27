@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node src/server.js",
     "simulate": "node scripts/simulate-call.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test --test-timeout=20000 test/*.test.js"
   },
   "license": "MIT",
   "dependencies": {
