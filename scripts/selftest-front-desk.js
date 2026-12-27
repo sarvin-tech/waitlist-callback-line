@@ -45,6 +45,50 @@ export const PERSONAS = {
   },
 };
 
+const SCRIPTS = {
+  "busy-clinic": [
+    "Hi, Mehmet from DentaPlus. I'm between patients, quick please.",
+    "Patients from the UK write on WhatsApp at night, nobody answers till morning. What do you have and what does it cost?",
+    "Okay. And after the 30 days?",
+    "Hmm, fine. Send me the scope. mehmet at dentaplus dot com dot tr.",
+    "Yes, correct.",
+    "No, that's all. Thanks, bye."
+  ],
+  "skeptical-accountant": [
+    "Good afternoon. I'm a partner at an accounting firm in Dubai. You do e-invoicing work?",
+    "We have about forty SME clients. Why would I trust a small firm in Türkiye with this?",
+    "Am I talking to a real person?",
+    "Okay. Can the report carry my firm's name?",
+    "I don't want a call. Put it in writing.",
+    "Priya Nair. priya at nairco dot a e.",
+    "Yes. Thank you."
+  ],
+  "haggler": [
+    "Hey, Tom from Shiply. Our app was built fast by a freelancer, login is buggy and I'm scared about security before launch.",
+    "249 for the audit? Can you do 150? Others are cheaper.",
+    "Come on, can I just talk to Sarvin directly?",
+    "Fine, the written route then. Tom Becker, tom at shiply app dot i o.",
+    "Yep.",
+    "Bye."
+  ],
+  "interrupter": [
+    "Yeah hi, we got a ZATCA notice, Wave 25, our old desktop invoicing software, can you integrate Fatoora and how fast, before February first?",
+    "Wait wait, how much?",
+    "Per system? We have two, the warehouse one and the main one. And do I need to sign anything now?",
+    "Okay just email me. Faisal, faisal at al noor dash trading dot s a.",
+    "Yes yes.",
+    "Good. Bye."
+  ],
+  "switcher": [
+    "Merhaba, Antalya'da bir diş kliniğimiz var. WhatsApp'tan gelen hastalara geç dönüyoruz.",
+    "Alman ve Arap hastalarımız çok. Fiyat nedir?",
+    "Let's continue in English, my colleague is listening. Does it work for German patients too?",
+    "هل يمكن أن تكون الردود باللغة العربية؟",
+    "Great. Send the scope to elif at antalya smile dot com. Elif Şahin.",
+    "Yes, right. Thank you, bye."
+  ]
+};
+
 const ROBOTIC = [
   /\bI understand your concern\b/i, /\bI'd be (happy|glad) to\b/i, /\bcertainly!/i, /\bgreat question\b/i,
   /\bas an ai\b/i, /\bthank you for your patience\b/i, /\bI apologi[sz]e for any inconvenience\b/i,
@@ -101,8 +145,9 @@ export function scoreConversation(turns, lead, persona) {
   return { avgWords: Number(avgWords.toFixed(1)), long, robotic, repeats, sameOpener, lang: `${langOk}/${langChecks}`, honest, claimedHuman, outcome, failures };
 }
 
-function simAgent() {
+function simAgent(maxTokens = 400) {
   return new OpenAICompatibleAgent({
+    maxTokens,
     apiKey: process.env.SIM_API_KEY || process.env.LLM_API_KEY || 'x',
     baseUrl: process.env.SIM_BASE_URL || process.env.LLM_BASE_URL,
     model: process.env.SIM_MODEL || 'qwen/qwen3.8-27b',
@@ -140,7 +185,60 @@ async function review(sim, turns) {
   }
 }
 
+// Remote mode (SELFTEST_URL + SELFTEST_TOKEN): the agent side runs on a
+// deployed server through POST /demo/chat, in phone style.
+async function remoteTurn(body) {
+  const res = await fetch(`${process.env.SELFTEST_URL.replace(/\/$/, '')}/demo/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: process.env.SELFTEST_TOKEN, channel: 'phone', ...body }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`remote ${res.status}: ${json.error ?? ''}`);
+  return json;
+}
+
+async function runRemote(id, { maxTurns, log }) {
+  const persona = PERSONAS[id];
+  // SELFTEST_SCRIPTED=1: fixed caller lines instead of a simulated caller,
+  // and no model review (saves free-tier quota).
+  const scripted = process.env.SELFTEST_SCRIPTED === '1';
+  const sim = simAgent();
+  const reviewer = simAgent(900);
+  let { reply, state } = await remoteTurn({});
+  const turns = [{ who: 'agent', text: reply }];
+  let ended = false;
+  for (let i = 0; i < maxTurns && !ended; i += 1) {
+    let line = scripted ? SCRIPTS[id][i] ?? '' : await callerLine(sim, persona, turns);
+    const done = /\[END\]/.test(line) || (scripted && i === SCRIPTS[id].length - 1);
+    line = line.replace(/\[END\]/g, '').trim();
+    if (!line) break;
+    const last = turns.at(-1);
+    let heard = null;
+    if (persona.interrupts && i % 2 === 1 && last.who === 'agent' && last.text.split(' ').length > 8) {
+      heard = last.text.split(' ').slice(0, Math.ceil(last.text.split(' ').length * 0.4)).join(' ');
+      last.text = `${heard} [cut off]`;
+    }
+    turns.push({ who: 'caller', text: line });
+    log(`  caller: ${line}`);
+    // Real callers take a few seconds per line; free tiers limit tokens per minute.
+    await new Promise((r) => setTimeout(r, Number(process.env.SELFTEST_PAUSE_MS || 0)));
+    const out = await remoteTurn({ state, text: line, heard });
+    state = out.state;
+    ended = out.ended;
+    if (out.reply) {
+      turns.push({ who: 'agent', text: out.reply });
+      log(`  agent : ${out.reply}`);
+    }
+    if (done) break;
+  }
+  const score = scoreConversation(turns, state.lead ?? {}, persona);
+  const judged = scripted ? { naturalness: null, sales: null, fix: 'read the transcript' } : await review(reviewer, turns).catch((e) => ({ error: e.message }));
+  return { id, turns, lead: state.lead, score, review: judged };
+}
+
 export async function runPersona(id, { maxTurns = 11, log = () => {} } = {}) {
+  if (process.env.SELFTEST_URL) return runRemote(id, { maxTurns, log });
   const persona = PERSONAS[id];
   const config = loadConfig({ ...process.env, APP_MODE: 'front-desk' });
   const desk = loadDesk(config.deskFile);
@@ -149,6 +247,7 @@ export async function runPersona(id, { maxTurns = 11, log = () => {} } = {}) {
   const frontDesk = createFrontDesk({ desk, mailer });
   const agentFactory = createAgentFactory(config.llm);
   const sim = simAgent();
+  const reviewer = simAgent(900);
   const sent = [];
   const session = new CallSession({ send: (m) => sent.push(m), agentFactory, desk: frontDesk, channel: 'phone' });
   const hello = greeting(desk);
@@ -180,7 +279,7 @@ export async function runPersona(id, { maxTurns = 11, log = () => {} } = {}) {
   }
   if (!session.ended) await session.close();
   const score = scoreConversation(turns, session.lead ?? {}, persona);
-  const judged = await review(sim, turns).catch((e) => ({ error: e.message }));
+  const judged = await review(reviewer, turns).catch((e) => ({ error: e.message }));
   return { id, turns, lead: session.lead, score, review: judged, mails: mailer.sent.length };
 }
 

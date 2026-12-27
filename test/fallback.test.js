@@ -51,3 +51,19 @@ test('falls back to a second provider when the first is rate limited', async () 
   assert.equal(out.content, 'from b');
   assert.deepEqual(hosts, ['a.example', 'b.example']);
 });
+
+test('reads a plain JSON body when the gateway ignores streaming', async () => {
+  const { OpenAICompatibleAgent } = await import('../src/llm/openaiCompatible.js');
+  const body = JSON.stringify({ choices: [{ message: { content: 'plain hello' } }] });
+  const fetchImpl = async () => ({ ok: true, status: 200, body: [new TextEncoder().encode(body)] });
+  const agent = new OpenAICompatibleAgent({ apiKey: 'k', baseUrl: 'https://x.example/v1', model: 'm', fetchImpl });
+  const out = await agent.complete({ messages: [], tools: [] });
+  assert.equal(out.content, 'plain hello');
+});
+
+test('an empty answer is an error the next provider can take over', async () => {
+  const { OpenAICompatibleAgent } = await import('../src/llm/openaiCompatible.js');
+  const fetchImpl = async () => ({ ok: true, status: 200, body: [new TextEncoder().encode('OK')] });
+  const agent = new OpenAICompatibleAgent({ apiKey: 'k', baseUrl: 'https://x.example/v1', model: 'm', fetchImpl });
+  await assert.rejects(agent.complete({ messages: [], tools: [] }), (e) => e.status === 502);
+});

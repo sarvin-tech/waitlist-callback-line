@@ -4,7 +4,8 @@ import path from 'node:path';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-export function loadConfig(env = process.env) {
+// overrides.business: an already-loaded business profile (skips the file).
+export function loadConfig(env = process.env, overrides = {}) {
   const businessFile = env.BUSINESS_FILE || path.join(root, 'data/business.example.json');
   const appMode = env.APP_MODE === 'front-desk' ? 'front-desk' : 'booking-line';
   return {
@@ -27,7 +28,7 @@ export function loadConfig(env = process.env) {
     chatDailyCap: Number(env.CHAT_DAILY_TURN_CAP || 400),
     port: Number(env.PORT || 8080),
     publicUrl: (env.PUBLIC_URL || 'http://localhost:8080').replace(/\/$/, ''),
-    business: JSON.parse(readFileSync(businessFile, 'utf8')),
+    business: overrides.business ?? JSON.parse(readFileSync(businessFile, 'utf8')),
     mockTwilio: env.MOCK_TWILIO === '1',
     validateSignatures: env.SKIP_SIGNATURE_CHECK !== '1',
     twilio: {
@@ -60,12 +61,20 @@ export function loadConfig(env = process.env) {
       model: env.LLM_MODEL || '',
       temperature: env.LLM_TEMPERATURE ? Number(env.LLM_TEMPERATURE) : undefined,
       reasoningEffort: env.LLM_REASONING_EFFORT || '',
+      maxTokens: Number(env.LLM_MAX_TOKENS || 0),
       // Optional second provider, used when the first is rate limited.
       fallback: {
         apiKey: env.LLM_FALLBACK_API_KEY || '',
         baseUrl: env.LLM_FALLBACK_BASE_URL || '',
         model: env.LLM_FALLBACK_MODEL || '',
         reasoningEffort: env.LLM_FALLBACK_REASONING_EFFORT || '',
+      },
+      // Optional third provider (or the first one again with smaller models).
+      fallback2: {
+        apiKey: env.LLM_FALLBACK2_API_KEY || (env.LLM_FALLBACK2_BASE_URL === env.LLM_BASE_URL ? env.LLM_API_KEY || '' : ''),
+        baseUrl: env.LLM_FALLBACK2_BASE_URL || '',
+        model: env.LLM_FALLBACK2_MODEL || '',
+        reasoningEffort: env.LLM_FALLBACK2_REASONING_EFFORT || '',
       },
     },
     handoffNumber: env.HANDOFF_PHONE_NUMBER || '',
@@ -82,5 +91,9 @@ function readKnowledge(env) {
   const raw = env.DESK_KNOWLEDGE || '';
   if (raw) return raw.startsWith('base64:') ? Buffer.from(raw.slice(7), 'base64').toString('utf8') : raw;
   const file = env.DESK_KNOWLEDGE_FILE || path.join(root, 'private/knowledge.md');
-  return existsSync(file) ? readFileSync(file, 'utf8') : '';
+  try {
+    return existsSync(file) ? readFileSync(file, 'utf8') : '';
+  } catch {
+    return '';
+  }
 }

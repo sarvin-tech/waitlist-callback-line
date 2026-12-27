@@ -119,12 +119,22 @@ export class FrontDeskRunner {
         return { recorded: true, tell_caller: `Sarvin will confirm one of those times by email to ${lead.email}.` };
       }
       case 'end_call':
+        // Only a caller who said goodbye (or a silent line) ends the call:
+        // "I don't want a call" means "write to me", not "hang up".
+        if (this.session.transcript && !this.callerSaidBye()) throw fail('not_done', 'The caller has not said goodbye. Keep helping; end only after they say bye or that they are done.');
         lead.outcome = clean(a.outcome) || lead.outcome || 'ended';
         this.session.requestEnd({ reasonCode: 'done' });
         return { ending: true };
       default:
         throw new Error(`Unknown tool ${name}`);
     }
+  }
+
+  callerSaidBye() {
+    const last = (this.session.transcript ?? []).filter((t) => t.who === 'caller').at(-1)?.text ?? '';
+    if (/\[(silence|no answer)/i.test(last)) return true;
+    return /\b(bye|goodbye|good bye|that's all|that is all|that's it|nothing else|no thanks|talk later|have a (good|nice|great))\b/i.test(last)
+      || /(görüşürüz|hoşça ?kal|iyi günler|iyi akşamlar|teşekkürler,? bu kadar|başka bir şey yok|tschüss|auf wiederhören|auf wiedersehen|schönen tag|مع السلامة|وداعا|شكرا،? هذا كل شيء)/i.test(last);
   }
 
   callerWords() {

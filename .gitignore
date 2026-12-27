@@ -7,3 +7,4 @@ data/business.json
 # Private front-desk knowledge: never commit
 private/
 selftest-results/
+api/_kb.js

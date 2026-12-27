@@ -201,3 +201,48 @@ test('booking-line mode is unchanged by default', async () => {
   const app = createApp(config, { log: () => {}, now: fixedNow, clients: { calls: new MockCalls(), messages: new MockMessages(), mock: true } });
   assert.equal(app.frontDesk, null);
 });
+
+test('a reply stops at its first question and never speaks the caller\'s side', async () => {
+  const frontDesk = createFrontDesk({ desk: desk(), mailer: new MemoryMailer(), now: fixedNow });
+  let calls = 0;
+  const agent = {
+    async complete({ onToken }) {
+      calls += 1;
+      const text = 'Sure. May I have your name, please?Sure.Could you share your full name?Mehmet.';
+      for (const tok of text.match(/.{1,7}/g)) onToken(tok);
+      return { content: text, toolCalls: [{ id: 't1', name: 'save_lead', arguments: { name: 'Mehmet' } }] };
+    },
+  };
+  const sent = [];
+  const session = new CallSession({ send: (m) => sent.push(m), agentFactory: () => agent, desk: frontDesk });
+  await session.handle({ type: 'setup', callSid: 'CA2', from: '+905550000001', customParameters: { mode: 'front-desk', greeting: 'Hi' } });
+  await session.handle({ type: 'prompt', voicePrompt: 'Hello, I need help with WhatsApp replies.', last: true });
+  const said = sent.filter((m) => m.type === 'text').map((m) => m.token).join('');
+  assert.equal(said, 'Sure. May I have your name, please?');
+  assert.equal(calls, 1, 'no extra round after the spoken reply');
+  assert.equal(session.history.filter((m) => m.role === 'assistant').at(-1).content, 'Sure. May I have your name, please?');
+  assert.equal(session.lead.name, undefined, 'a name the caller never said is not saved');
+});
+
+test('spelled-out emails are written out and stage directions are never spoken', async () => {
+  const { spokenEmail, isStageDirection } = await import('../src/session.js');
+  assert.equal(spokenEmail('Okay just email me. Faisal, faisal at al noor dash trading dot s a.'), 'faisal@alnoor-trading.sa');
+  assert.equal(spokenEmail('mehmet at dentaplus dot com dot tr'), 'mehmet@dentaplus.com.tr');
+  assert.equal(spokenEmail("I'm at the office now"), null);
+  assert.equal(isStageDirection('Now end call.'), true);
+  assert.equal(isStageDirection('Have a great day!'), false);
+
+  const frontDesk = createFrontDesk({ desk: desk(), mailer: new MemoryMailer(), now: fixedNow });
+  const agent = {
+    async complete({ onToken }) {
+      for (const tok of ['Thank you, Faisal. ', 'Have a great day!', 'Now end call.']) onToken(tok);
+      return { content: 'x', toolCalls: [] };
+    },
+  };
+  const sent = [];
+  const session = new CallSession({ send: (m) => sent.push(m), agentFactory: () => agent, desk: frontDesk });
+  await session.handle({ type: 'setup', callSid: 'CA3', from: '+905550000002', customParameters: { mode: 'front-desk', greeting: 'Hi' } });
+  await session.handle({ type: 'prompt', voicePrompt: 'Thanks, bye.', last: true });
+  const said = sent.filter((m) => m.type === 'text').map((m) => m.token).join('');
+  assert.equal(said, 'Thank you, Faisal. Have a great day!');
+});
