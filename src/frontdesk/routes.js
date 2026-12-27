@@ -17,6 +17,12 @@ export function frontDeskRoutes({ config, frontDesk, agentFactory, log }) {
 
   return async function handle(req, url, body, send) {
     const route = `${req.method} ${url.pathname}`;
+    // Shareable link form: /demo/<token> (some apps drop query strings).
+    const pathToken = req.method === 'GET' && /^\/demo\/[A-Za-z0-9_-]{6,64}$/.test(url.pathname) && !url.pathname.startsWith('/demo/chat') ? url.pathname.slice(6) : null;
+    if (pathToken) {
+      send(200, 'text/html; charset=utf-8', demoHtml(frontDesk.desk, pathToken));
+      return true;
+    }
     switch (route) {
       case 'GET /demo':
         send(200, 'text/html; charset=utf-8', demoHtml(frontDesk.desk, url.searchParams.get('token') || ''));
