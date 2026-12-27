@@ -102,7 +102,7 @@ export class CallSession {
     this.silenceCount = 0;
     // A new turn replaces any reply still being generated. Wait for the old
     // turn to unwind first: if it was in the middle of running tools, their
-    // results must land in the history right after the assistant message that
+    // results must land in the history right after the model message that
     // asked for them, or chat APIs reject the next request.
     if (this.turn) {
       const old = this.turn;
@@ -147,15 +147,15 @@ export class CallSession {
         this.lastSpoken = spokenText;
       }
       this.currentReply = '';
-      const assistant = { role: 'assistant', content: content || null };
+      const reply = { role: 'assistant', content: content || null };
       if (toolCalls.length) {
-        assistant.tool_calls = toolCalls.map((c) => ({
+        reply.tool_calls = toolCalls.map((c) => ({
           id: c.id,
           type: 'function',
           function: { name: c.name, arguments: JSON.stringify(c.arguments ?? {}) },
         }));
       }
-      this.history.push(assistant);
+      this.history.push(reply);
       if (content) this.record('agent', content);
       if (!toolCalls.length) break;
 

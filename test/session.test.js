@@ -81,8 +81,8 @@ test('interrupting trims what the agent "said" to what the caller heard', async 
   await h.setup();
   await h.say('haircut tomorrow afternoon');
   await h.session.handle({ type: 'interrupt', utteranceUntilInterrupt: 'I have 12 PM,', durationUntilInterruptMs: 400 });
-  const lastAssistant = h.session.history.filter((m) => m.role === 'assistant' && m.content).at(-1);
-  assert.equal(lastAssistant.content, 'I have 12 PM, [interrupted by caller]');
+  const lastReply = h.session.history.filter((m) => m.role === 'assistant' && m.content).at(-1);
+  assert.equal(lastReply.content, 'I have 12 PM, [interrupted by caller]');
   await h.say('12 PM is perfect, my name is Deniz');
   assert.match(h.spokenTurns().at(-1), /12 PM with Emre\. Shall I lock it in/);
 });
@@ -251,9 +251,9 @@ test('interrupting a reply that is still streaming keeps only what was heard', a
   await new Promise((r) => setImmediate(r));
   await h.session.handle({ type: 'interrupt', utteranceUntilInterrupt: 'I have 12 PM,' });
   await turn;
-  const assistants = h.session.history.filter((m) => m.role === 'assistant').map((m) => m.content);
-  assert.ok(assistants.includes('An older reply'), 'older replies are left alone');
-  assert.equal(assistants.at(-1), 'I have 12 PM, [interrupted by caller]');
+  const replies = h.session.history.filter((m) => m.role === 'assistant').map((m) => m.content);
+  assert.ok(replies.includes('An older reply'), 'older replies are left alone');
+  assert.equal(replies.at(-1), 'I have 12 PM, [interrupted by caller]');
   void release;
 });
 
