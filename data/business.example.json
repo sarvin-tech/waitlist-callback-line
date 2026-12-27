@@ -1,6 +1,6 @@
 {
   "name": "Northside Barbers",
-  "timezone": "Europe/Istanbul",
+  "timezone": "America/New_York",
   "slotStepMinutes": 30,
   "bookingHorizonDays": 21,
   "outboundCallWindow": ["09:00", "20:00"],
@@ -14,10 +14,10 @@
     "sun": null
   },
   "services": [
-    { "id": "haircut", "name": "Haircut", "minutes": 30, "price": "400 TRY" },
-    { "id": "beard", "name": "Beard trim", "minutes": 30, "price": "250 TRY" },
-    { "id": "haircut-beard", "name": "Haircut and beard", "minutes": 60, "price": "600 TRY" },
-    { "id": "kids-cut", "name": "Kids haircut", "minutes": 30, "price": "300 TRY" }
+    { "id": "haircut", "name": "Haircut", "minutes": 30, "price": "$35" },
+    { "id": "beard", "name": "Beard trim", "minutes": 30, "price": "$20" },
+    { "id": "haircut-beard", "name": "Haircut and beard", "minutes": 60, "price": "$50" },
+    { "id": "kids-cut", "name": "Kids haircut", "minutes": 30, "price": "$25" }
   ],
   "staff": [
     { "id": "emre", "name": "Emre", "services": ["haircut", "beard", "haircut-beard", "kids-cut"] },

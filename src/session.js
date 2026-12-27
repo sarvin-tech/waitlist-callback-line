@@ -64,7 +64,9 @@ export class CallSession {
     this.offerId = params.offerId ?? null;
     this.offer = this.offerId ? this.dialer?.get(this.offerId) : null;
     // Inbound: the caller is "from". Outbound: the person we dialled is "to".
-    this.callerPhone = this.mode === 'waitlist-offer' ? msg.to : msg.from;
+    // The TwiML can name the caller explicitly (a judge-triggered call is
+    // outbound, so "from" is our own number there).
+    this.callerPhone = params.caller || (this.mode === 'waitlist-offer' ? msg.to : msg.from);
     if (!this.callerPhone || /anonymous|restricted|unknown/i.test(this.callerPhone)) this.callerPhone = null;
 
     this.tools = toolDefinitions({ mode: this.mode });

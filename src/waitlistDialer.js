@@ -24,12 +24,15 @@ export class WaitlistDialer {
     return t >= toMinutes(window[0]) && t < toMinutes(window[1]);
   }
 
-  async offerSlot(slot, skip = []) {
+  // opts.ignoreWindow: a judge asked for this call, so the quiet-hours rule
+  // does not apply. opts.chain=false: don't pass the slot to anyone else if
+  // this person says no (used by the demo trigger).
+  async offerSlot(slot, skip = [], { ignoreWindow = false, chain = true } = {}) {
     if (!this.scheduler.isFree(slot.staffId, slot.start, slot.minutes)) {
       this.log('slot already re-booked, no offer needed', slot.start);
       return null;
     }
-    if (!this.inCallWindow()) {
+    if (!ignoreWindow && !this.inCallWindow()) {
       this.log('outside outbound call window, not calling', slot.start);
       return null;
     }
@@ -48,6 +51,7 @@ export class WaitlistDialer {
       skip: [...skip, entry.id],
       status: 'calling',
       spokenTime: spoken(slot.start),
+      chain,
     };
     this.offers.set(offer.id, offer);
     this.scheduler.markWaitlist(entry.id, 'offered');
@@ -86,6 +90,7 @@ export class WaitlistDialer {
     if (!offer || offer.status !== 'calling') return null;
     offer.status = 'declined';
     this.scheduler.markWaitlist(offer.entryId, keepWaiting ? 'waiting' : 'removed');
+    if (!offer.chain) return null;
     return this.offerSlot(offer.slot, offer.skip);
   }
 
@@ -95,6 +100,7 @@ export class WaitlistDialer {
     if (!offer || offer.status !== 'calling') return null;
     offer.status = `ended:${callStatus}`;
     this.scheduler.markWaitlist(offer.entryId, 'waiting');
+    if (!offer.chain) return null;
     return this.offerSlot(offer.slot, offer.skip);
   }
 }

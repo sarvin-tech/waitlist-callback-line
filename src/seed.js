@@ -9,7 +9,7 @@ export function seedDemo(scheduler, env = {}) {
   let day = addDays(scheduler.today().date, 1);
   while (!b.hours[weekdayOf(day)]) day = addDays(day, 1);
   const [open, close] = b.hours[weekdayOf(day)];
-  const fillers = ['Deniz', 'Mert', 'Ayla', 'Can', 'Selin', 'Burak', 'Eda', 'Kaan', 'Zeynep', 'Ozan', 'Ece', 'Arda'];
+  const fillers = ['Jordan', 'Maya', 'Chris', 'Priya', 'Leo', 'Nina', 'Omar', 'Grace', 'Ben', 'Ivy', 'Marco', 'Tess'];
   let n = 0;
   for (const staff of b.staff) {
     for (let m = toMin(open); m + 30 <= toMin(close); m += 30) {

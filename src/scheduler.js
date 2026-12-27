@@ -149,12 +149,12 @@ export class Scheduler extends EventEmitter {
     return appt;
   }
 
-  cancel(id, { reason = 'caller' } = {}) {
+  cancel(id, { reason = 'caller', notify = true } = {}) {
     const appt = this.get(id);
     appt.status = 'cancelled';
     appt.cancelReason = reason;
     const freed = { start: appt.start, staffId: appt.staffId, serviceId: appt.serviceId, minutes: appt.minutes };
-    this.emit('slotFreed', freed);
+    if (notify) this.emit('slotFreed', freed);
     return { appointment: appt, freed };
   }
 

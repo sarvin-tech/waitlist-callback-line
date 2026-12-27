@@ -105,3 +105,54 @@ test('end to end over a real WebSocket: cancel, waitlist call, status callback',
   assert.equal(state.appointments[0].phone, '+11•••11');
   await stop();
 });
+
+test('a judge-triggered call treats the judge (To) as the caller', async () => {
+  const { base, stop } = await start();
+  const params = { CallSid: 'CA2', Direction: 'outbound-api', From: '+15550009999', To: '+15551230000' };
+  const xml = await (await fetch(`${base}/voice/incoming`, { method: 'POST', headers: signed('/voice/incoming', params), body: new URLSearchParams(params) })).text();
+  assert.match(xml, /<Parameter name="caller" value="\+15551230000"\/>/);
+  const inbound = { CallSid: 'CA3', Direction: 'inbound', From: '+15557770000', To: '+15550009999' };
+  const xml2 = await (await fetch(`${base}/voice/incoming`, { method: 'POST', headers: signed('/voice/incoming', inbound), body: new URLSearchParams(inbound) })).text();
+  assert.match(xml2, /<Parameter name="caller" value="\+15557770000"\/>/);
+  await stop();
+});
+
+test('waitlist demo: the judge gets the offer, even after hours, and a no is not passed on', async () => {
+  const { app, base, stop } = await start();
+  // Someone else already waits for that day; the demo must not call them.
+  app.scheduler.joinWaitlist({ serviceId: 'haircut', date: '2027-01-12', customerName: 'Other', customerPhone: '+15550004444' });
+  app.scheduler.business.outboundCallWindow = ['00:00', '00:01'];
+  const res = await fetch(`${base}/demo/waitlist-call`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 'demo', to: '+15551234567', name: 'Sam<script>' }) });
+  assert.equal(res.status, 200);
+  const out = await res.json();
+  assert.equal(out.calling, '+15551234567');
+  assert.match(out.slot, /Tuesday, January 12 at 9 AM/);
+  assert.equal(app.clients.calls.created.length, 1);
+  assert.equal(app.clients.calls.created[0].to, '+15551234567');
+  const offer = app.dialer.get(out.offer);
+  assert.equal(offer.customerName, 'Samscript');
+  await app.dialer.decline(offer.id);
+  await fetch(`${base}/voice/status?offer=${offer.id}`, { method: 'POST', headers: signed(`/voice/status?offer=${offer.id}`, { CallStatus: 'completed' }), body: new URLSearchParams({ CallStatus: 'completed' }) });
+  assert.equal(app.clients.calls.created.length, 1, 'nobody else is called');
+  assert.equal(app.scheduler.appointments.find((a) => a.source === 'demo').status, 'cancelled');
+  await stop();
+});
+
+test('demo calls have a daily cap across all numbers', async () => {
+  const { base, stop } = await start({ DEMO_DAILY_CALL_CAP: '2' });
+  const post = (to) => fetch(`${base}/demo/call-me`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 'demo', to }) });
+  assert.equal((await post('+15551110001')).status, 200);
+  assert.equal((await post('+15551110002')).status, 200);
+  const third = await post('+15551110003');
+  assert.equal(third.status, 429);
+  assert.match(await third.text(), /daily/);
+  await stop();
+});
+
+test('demo page is served and escapes the token', async () => {
+  const { base, stop } = await start();
+  const html = await (await fetch(`${base}/demo?token=%22%3E%3Cb%3E`)).text();
+  assert.match(html, /Call me: waitlist offer/);
+  assert.ok(!html.includes('"><b>'));
+  await stop();
+});

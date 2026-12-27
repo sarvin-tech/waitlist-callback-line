@@ -256,3 +256,9 @@ test('interrupting a reply that is still streaming keeps only what was heard', a
   assert.equal(assistants.at(-1), 'I have 12 PM, [interrupted by caller]');
   void release;
 });
+
+test('a caller named by the TwiML wins over "from"', async () => {
+  const h = harness({ from: '+15550009999' });
+  await h.setup({ mode: 'inbound', greeting: 'Hi', caller: '+15551230000' });
+  assert.equal(h.session.callerPhone, '+15551230000');
+});

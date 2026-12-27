@@ -9,7 +9,7 @@ import { createTwilioClients } from './twilio/clients.js';
 import { relayTwiml, sayTwiml, esc } from './twiml.js';
 import { createAgentFactory } from './llm/index.js';
 import { seedDemo } from './seed.js';
-import { spoken } from './time.js';
+import { spoken, addDays } from './time.js';
 
 export function createApp(config, deps = {}) {
   const log = deps.log ?? ((...a) => console.log(new Date().toISOString(), ...a));
@@ -19,6 +19,23 @@ export function createApp(config, deps = {}) {
   const agentFactory = deps.agentFactory ?? createAgentFactory(config.llm);
   const calls = []; // { callSid, mode, transcript }
   const demoCalls = new Map(); // phone -> last trigger time
+  const demoLog = []; // trigger times, for the daily cap
+
+  // Shared checks for judge-triggered calls: token, number format, one call
+  // per number per 10 minutes, and a daily cap so a leaked token can't run up
+  // a bill.
+  const demoCheck = (body) => {
+    if (!config.demoToken || body.token !== config.demoToken) return { status: 403, text: 'bad token' };
+    const to = String(body.to || '').replace(/[\s().-]/g, '');
+    if (!/^\+[1-9]\d{7,14}$/.test(to)) return { status: 400, text: 'use E.164, e.g. +15551234567' };
+    const now = Date.now();
+    while (demoLog.length && now - demoLog[0] > 24 * 3600 * 1000) demoLog.shift();
+    if (demoLog.length >= config.demoDailyCap) return { status: 429, text: 'daily demo call limit reached, try again tomorrow' };
+    if (now - (demoCalls.get(to) ?? 0) < 10 * 60 * 1000) return { status: 429, text: 'one demo call per number every 10 minutes' };
+    demoCalls.set(to, now);
+    demoLog.push(now);
+    return { to };
+  };
   const wsUrl = `${config.publicUrl.replace(/^http/, 'ws')}/relay`;
   const hints = [config.business.name, ...config.business.staff.map((s) => s.name), ...config.business.services.map((s) => s.name)]
     .map((h) => String(h).replace(/,/g, ' ').trim())
@@ -48,7 +65,10 @@ export function createApp(config, deps = {}) {
         case 'GET /health':
           return send(200, 'application/json', JSON.stringify({ ok: true, twilio: clients.mock ? 'mock' : 'live', llm: config.llm.provider }));
 
-        case 'POST /voice/incoming':
+        case 'POST /voice/incoming': {
+          // A judge-triggered "call me" is an outbound call into the same
+          // flow; the person on the line is then "To", not "From".
+          const outbound = String(body.Direction || '').startsWith('outbound');
           return xml(
             relayTwiml({
               wsUrl,
@@ -56,9 +76,10 @@ export function createApp(config, deps = {}) {
               greeting: `Hi, thanks for calling ${config.business.name}. I can book, move or cancel an appointment. How can I help?`,
               voice: config.voice,
               hints,
-              params: { mode: 'inbound' },
+              params: { mode: 'inbound', caller: outbound ? body.To : body.From },
             }),
           );
+        }
 
         case 'POST /voice/outbound': {
           const offer = dialer.get(url.searchParams.get('offer'));
@@ -104,14 +125,35 @@ export function createApp(config, deps = {}) {
         case 'POST /demo/call-me': {
           // Lets a judge trigger a call to their own phone, which opens the
           // same booking conversation as dialling in.
-          if (!config.demoToken || body.token !== config.demoToken) return send(403, 'text/plain', 'bad token');
-          const to = String(body.to || '').replace(/[\s()-]/g, '');
-          if (!/^\+[1-9]\d{7,14}$/.test(to)) return send(400, 'text/plain', 'use E.164, e.g. +15551234567');
-          const last = demoCalls.get(to) ?? 0;
-          if (Date.now() - last < 10 * 60 * 1000) return send(429, 'text/plain', 'one demo call per number every 10 minutes');
-          demoCalls.set(to, Date.now());
-          const call = await clients.calls.create({ to, url: `${config.publicUrl}/voice/incoming` });
-          return send(200, 'application/json', JSON.stringify({ calling: to, sid: call.sid }));
+          const check = demoCheck(body);
+          if (!check.to) return send(check.status, 'text/plain', check.text);
+          const call = await clients.calls.create({ to: check.to, url: `${config.publicUrl}/voice/incoming` });
+          return send(200, 'application/json', JSON.stringify({ calling: check.to, sid: call.sid }));
+        }
+
+        case 'POST /demo/waitlist-call': {
+          // The judge plays the waitlisted customer: a placeholder booking is
+          // made on the next open day, the judge joins the waitlist for that
+          // exact time, the booking is cancelled, and the line calls the judge
+          // with the freed slot (only the judge; a "no" is not passed on).
+          const check = demoCheck(body);
+          if (!check.to) return send(check.status, 'text/plain', check.text);
+          const name = String(body.name || '').replace(/[^\p{L} '-]/gu, '').trim().slice(0, 30) || 'there';
+          const tomorrow = addDays(scheduler.today().date, 1);
+          const [slot] = scheduler.findSlots({ serviceId: config.business.services[0].id, date: tomorrow, days: 7, limit: 1 });
+          if (!slot) return send(409, 'text/plain', 'no open slot in the next week to demo with');
+          const placeholder = scheduler.book({ serviceId: slot.serviceId, start: slot.start, staffId: slot.staffId, customerName: 'Jordan (demo booking)', customerPhone: null, source: 'demo' });
+          const [date, time] = slot.start.split('T');
+          const entry = scheduler.joinWaitlist({ serviceId: slot.serviceId, date, earliest: time, latest: time, customerName: name, customerPhone: check.to });
+          const { freed } = scheduler.cancel(placeholder.id, { reason: 'demo', notify: false });
+          const others = scheduler.waitlist.filter((w) => w.id !== entry.id).map((w) => w.id);
+          const offer = await dialer.offerSlot(freed, others, { ignoreWindow: true, chain: false });
+          if (!offer) return send(409, 'text/plain', 'could not start the waitlist call');
+          return send(200, 'application/json', JSON.stringify({ calling: check.to, slot: spoken(slot.start), offer: offer.id }));
+        }
+
+        case 'GET /demo': {
+          return send(200, 'text/html; charset=utf-8', demoPageHtml(config.business.name, url.searchParams.get('token') || ''));
         }
 
         case 'GET /demo/state': {
@@ -222,6 +264,32 @@ ${table('Appointments', s.appointments, ['start', 'service', 'with', 'name', 'ph
 ${table('Waitlist', s.waitlist, ['date', 'service', 'name', 'phone', 'status'])}
 ${table('Waitlist calls', s.offers, ['slot', 'name', 'status'])}
 <h2>Live transcripts</h2>${transcripts || '<p>No calls yet.</p>'}`;
+}
+
+function demoPageHtml(name, token) {
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(name)} — try the line</title>
+<style>body{font:16px system-ui;margin:24px auto;max-width:640px;padding:0 16px;line-height:1.45}label{display:block;margin:12px 0 4px;font-weight:600}input{font:inherit;padding:8px;width:100%;box-sizing:border-box}button{font:inherit;padding:10px 14px;margin:14px 8px 0 0;cursor:pointer}#out{margin-top:16px;padding:10px;background:#f3f3f3;white-space:pre-wrap}</style>
+<h1>${esc(name)} phone line</h1>
+<p>This demo shop uses an AI receptionist on Twilio Conversation Relay. Enter your phone number and pick a call:</p>
+<ul><li><b>Booking call</b>: the line rings you; ask for a haircut, move it, cancel it, or ask for a person.</li>
+<li><b>Waitlist callback</b>: you play a customer on the waitlist. A booking is cancelled and the line calls you to offer the freed slot. Say yes (or press 1) to take it, no (or press 2) to pass.</li></ul>
+<form id="f"><label for="to">Your phone (E.164, e.g. +15551234567)</label><input id="to" required placeholder="+15551234567">
+<label for="nm">Your first name (for the waitlist call)</label><input id="nm" maxlength="30" placeholder="Sam">
+<label for="tk">Demo token (from the testing instructions)</label><input id="tk" required value="${esc(token)}">
+<button type="button" data-k="call-me">Call me: booking line</button><button type="button" data-k="waitlist-call">Call me: waitlist offer</button></form>
+<div id="out" hidden></div>
+<p><a id="dash" href="#">Open the live dashboard</a> (appointments, waitlist, callbacks, transcripts).</p>
+<script>
+const $=(i)=>document.getElementById(i);
+$('dash').onclick=(e)=>{e.preventDefault();location.href='/dashboard?token='+encodeURIComponent($('tk').value)};
+document.querySelectorAll('button[data-k]').forEach((b)=>b.onclick=async()=>{
+  const out=$('out');out.hidden=false;out.textContent='Starting the call...';
+  const r=await fetch('/demo/'+b.dataset.k,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:$('tk').value,to:$('to').value,name:$('nm').value})});
+  const t=await r.text();
+  if(!r.ok){out.textContent='Could not call: '+t;return}
+  const j=JSON.parse(t);out.textContent='Calling '+j.calling+(j.slot?' with the '+j.slot+' slot':'')+'. Pick up in a few seconds.';
+});
+</script>`;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -49,7 +49,7 @@ test('a no, or an unanswered call, moves on to the next person', async () => {
 });
 
 test('no calls outside the outbound call window', async () => {
-  const late = () => new Date('2027-01-11T19:30:00Z'); // 22:30 Istanbul
+  const late = () => new Date('2027-01-12T03:30:00Z'); // 22:30 in New York
   const { scheduler, calls, appt } = setup(late);
   scheduler.cancel(appt.id);
   await tick();
