@@ -23,7 +23,9 @@ export function startChat({ frontDesk, now = () => new Date() }) {
   };
 }
 
-export async function chatTurn({ frontDesk, agentFactory, state, text, log = () => {} }) {
+// channel 'phone' runs the phone-call style (used by the conversation
+// self-test); heard = the caller cut in after these words of the last reply.
+export async function chatTurn({ frontDesk, agentFactory, state, text, channel = 'web', heard = null, log = () => {} }) {
   const s = sanitiseState(state);
   const words = String(text ?? '').trim().slice(0, MAX_TEXT);
   if (!words) return { reply: '', ended: false, state: s };
@@ -33,7 +35,8 @@ export async function chatTurn({ frontDesk, agentFactory, state, text, log = () 
     return { reply: 'This chat has reached its length limit. Sarvin has your details and will reply by email.', ended: true, state: exportState(session, s), mail };
   }
   const sent = [];
-  const session = makeSession({ frontDesk, agentFactory, s, log, send: (m) => sent.push(m) });
+  const session = makeSession({ frontDesk, agentFactory, s, log, send: (m) => sent.push(m), channel });
+  if (heard) await session.handle({ type: 'interrupt', utteranceUntilInterrupt: String(heard).slice(0, MAX_TEXT) });
   await session.onUserText(words);
   const reply = sent
     .filter((m) => m.type === 'text')
@@ -54,8 +57,8 @@ export async function endChat({ frontDesk, agentFactory, state, log = () => {} }
   return { ended: true, state: exportState(session, s), mail };
 }
 
-function makeSession({ frontDesk, agentFactory, s, log, send = () => {} }) {
-  const session = new CallSession({ send, agentFactory, desk: frontDesk, channel: 'web', log, transcript: s.transcript });
+function makeSession({ frontDesk, agentFactory, s, log, send = () => {}, channel = 'web' }) {
+  const session = new CallSession({ send, agentFactory, desk: frontDesk, channel: channel === 'phone' ? 'phone' : 'web', log, transcript: s.transcript });
   session.lead = s.lead;
   session.startedAt = s.startedAt;
   session.handle({ type: 'setup', callSid: 'web-chat', customParameters: {} });

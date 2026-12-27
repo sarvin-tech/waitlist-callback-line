@@ -1,6 +1,4 @@
 {
-  "functions": {
-    "api/index.js": { "includeFiles": "data/**", "maxDuration": 30 }
-  },
+  "outputDirectory": "public",
   "rewrites": [{ "source": "/(.*)", "destination": "/api" }]
 }

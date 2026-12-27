@@ -144,7 +144,10 @@ export class CallSession {
       if (this.ended) return;
     }
     this.record('caller', trimmed);
-    this.history.push({ role: 'user', content: trimmed });
+    // Front desk: a spelled-out email ("ali at acme dash co dot com") is
+    // written out for the model so it reads it back right.
+    const email = this.desk ? spokenEmail(trimmed) : null;
+    this.history.push({ role: 'user', content: email ? `${trimmed} (email written out: ${email})` : trimmed });
     // Front desk: rebuild the system prompt so it carries the details that
     // fit what the caller has said so far.
     if (this.desk) this.history[0].content = this.desk.prompt({ today: this.desk.today(), callerPhone: this.callerPhone, channel: this.channel, transcript: this.transcript, lead: this.lead });
@@ -163,33 +166,69 @@ export class CallSession {
   }
 
   async runTurn(signal) {
-    let spokenRounds = 0;
+    let spoke = false;
     for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
       let spokenText = '';
+      let cut = false;
+      // Front desk: one spoken reply per turn. A later round (after tools)
+      // may still run tools but says nothing, and a reply stops at its first
+      // question, since anything after it is a second question or, worse,
+      // the model writing the caller's side.
+      const silent = Boolean(this.desk) && spoke;
+      let pending = '';
+      const flush = (sentence) => {
+        if (!sentence || !sentence.trim() || isStageDirection(sentence)) return;
+        const piece = spokenText && !/^\s/.test(sentence) && /[.!?؟]$/.test(spokenText) ? ` ${sentence}` : sentence;
+        spokenText += piece;
+        this.currentReply = spokenText;
+        this.speak(piece, false);
+      };
       this.currentReply = '';
       const { content, toolCalls } = await this.agent.complete({
         messages: this.history,
         tools: this.tools,
         signal,
         onToken: (tok) => {
-          if (signal.aborted) return;
-          // Front desk: one reply per turn, plus one more only to recover
-          // from a tool error; and never a run of dots.
-          if (this.desk && (spokenRounds >= 2 || (/^\s*\.+\s*$/.test(tok) && /\.\.\.\s*$/.test(spokenText)))) return;
-          spokenText += tok;
-          this.currentReply = spokenText;
-          this.speak(tok, false);
+          if (signal.aborted || silent || cut) return;
+          if (!this.desk) {
+            spokenText += tok;
+            this.currentReply = spokenText;
+            this.speak(tok, false);
+            return;
+          }
+          if (/^\s*\.+\s*$/.test(tok) && /\.\.\.\s*$/.test(pending)) return;
+          let piece = tok;
+          const q = piece.search(/[?؟]/);
+          if (q >= 0) {
+            piece = piece.slice(0, q + 1);
+            cut = true;
+          }
+          pending += piece;
+          // Speak whole sentences, so a sentence that is really a note to
+          // itself ("Now end call.") can be dropped before anyone hears it.
+          let end;
+          while ((end = sentenceEnd(pending)) > 0) {
+            flush(pending.slice(0, end));
+            pending = pending.slice(end);
+          }
+          if (cut) {
+            flush(pending);
+            pending = '';
+          }
         },
       });
+      if (this.desk && !signal.aborted) flush(pending);
       if (signal.aborted) return;
       if (spokenText) {
-        spokenRounds += 1;
+        spoke = true;
         this.speak('', true);
         this.lastSpoken = spokenText;
       }
       this.currentReply = '';
-      if (!content && !toolCalls.length) break;
-      const reply = { role: 'assistant', content: content || null };
+      // What goes into the history is what the caller actually heard.
+      const said = this.desk ? spokenText.trim() || null : content || null;
+      if (!said && !toolCalls.length) break;
+      const reply = { role: 'assistant', content: said };
       if (toolCalls.length) {
         reply.tool_calls = toolCalls.map((c) => ({
           id: c.id,
@@ -198,28 +237,40 @@ export class CallSession {
         }));
       }
       this.history.push(reply);
-      if (content) this.record('agent', content);
-      if (!toolCalls.length) break;
+      if (said) this.record('agent', said);
+      if (!toolCalls.length) {
+        await this.followPromise(spokenText, toolCalls);
+        break;
+      }
 
-      let allQuietOk = true;
+      await this.followPromise(spokenText, toolCalls);
       for (const call of toolCalls) {
         const result = await this.runner.run(call.name, call.arguments);
         this.record('tool', `${call.name} ${JSON.stringify(call.arguments ?? {})} -> ${result.ok ? 'ok' : result.error}`);
         this.history.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
-        if (!result.ok || !this.desk?.quietTools?.includes(call.name)) allQuietOk = false;
       }
       if (signal.aborted) return;
       // end_call / transfer: let the last words finish, then hand back to Twilio.
       if (this.pendingEnd) {
+        if (this.desk && !spoke) this.speak('Thank you. Goodbye.', true);
         this.finish();
         return;
       }
-      // Front desk: the reply was already spoken and the tools only recorded
-      // details, so there is nothing new to say. Skipping the extra model
-      // round avoids saying things twice (and halves the tokens used).
-      if (spokenText && allQuietOk) break;
+      // Front desk: once something was said and its tools ran, the turn is
+      // over; tool results stay in the history for the next turn.
+      if (this.desk && spoke) break;
     }
     if (this.pendingEnd) this.finish();
+  }
+
+  // Front desk: the reply told the caller Sarvin will write to them, but the
+  // model didn't record it. Record it, so the promise reaches Sarvin's brief.
+  async followPromise(said, toolCalls) {
+    if (!this.desk || !said || !this.lead?.email || this.lead.followup) return;
+    if (toolCalls.some((c) => c.name === 'request_written_followup')) return;
+    if (!/\bSarvin\b.{0,40}\b(email|send|write|reply)/i.test(said) && !/\b(I'll|I will|we'll)\b.{0,20}\b(send|email)\b/i.test(said)) return;
+    const result = await this.runner.run('request_written_followup', { kind: this.lead.service_id ? 'service' : 'summary', service_id: this.lead.service_id, topic: 'what was promised on the call' });
+    this.record('tool', `request_written_followup (from the reply) -> ${result.ok ? 'ok' : result.error}`);
   }
 
   onInterrupt(msg) {
@@ -327,4 +378,35 @@ export class CallSession {
   record(who, text) {
     this.transcript.push({ at: new Date().toISOString(), who, text });
   }
+}
+
+// Index just past the first sentence end (". " "! " "? "), or 0.
+function sentenceEnd(text) {
+  const m = /[.!?؟](?=\s|$|[A-ZÇĞİÖŞÜ])/.exec(text);
+  if (!m) return 0;
+  // A full stop at the very end may still be "dot com" style or a number; wait for what follows.
+  if (m.index === text.length - 1) return 0;
+  return m.index + 1;
+}
+
+// A sentence that narrates the model's own next step instead of talking.
+export function isStageDirection(sentence) {
+  const t = sentence.trim().toLowerCase().replace(/^[(\[*]+|[)\]*.!]+$/g, '');
+  return /^(now )?(i will |i'll |let me )?(end|close|ending|closing|hang up|hanging up)( the)?( call| conversation| chat)?$/.test(t)
+    || /^(calling |call |using )?(end_call|save_lead|request_written_followup|request_call)\b/.test(t);
+}
+
+// "ali at acme dash co dot com" -> "ali@acme-co.com", or null.
+export function spokenEmail(text) {
+  const t = ` ${String(text).toLowerCase()} `;
+  if (/[a-z0-9._%+-]+@[a-z0-9-]+\.[a-z]/.test(t)) return null; // already written out
+  const m = t.match(/([a-z0-9._-]+(?:\s+(?:dot|dash|underscore)\s+[a-z0-9]+)*)\s+at\s+([a-z0-9 -]+?(?:\s+dot\s+[a-z0-9]+(?:\s[a-z](?=[\s.,!?]))?)+)(?=[\s]*(?:[.,!?;]|$))/);
+  if (!m) return null;
+  const email = `${m[1]} at ${m[2]}`
+    .replace(/\s+at\s+/, '@')
+    .replace(/\s+dot\s+/g, '.')
+    .replace(/\s+underscore\s+/g, '_')
+    .replace(/\s+(dash|hyphen)\s+/g, '-')
+    .replace(/\s+/g, '');
+  return /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(email) ? email : null;
 }

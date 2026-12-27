@@ -3,7 +3,7 @@
 // Text tokens are forwarded as they arrive so the caller hears the first words
 // while the rest of the reply is still being generated.
 export class OpenAICompatibleAgent {
-  constructor({ apiKey, baseUrl, model, temperature = 0.3, reasoningEffort = '', fetchImpl = fetch }) {
+  constructor({ apiKey, baseUrl, model, temperature = 0.3, reasoningEffort = '', maxTokens = 0, waitOnLimit = true, fetchImpl = fetch }) {
     if (!apiKey) throw new Error('LLM_API_KEY is not set');
     this.apiKey = apiKey;
     this.baseUrl = (baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
@@ -14,6 +14,8 @@ export class OpenAICompatibleAgent {
     this.temperature = temperature;
     // Optional, for models that think before answering: "low" keeps replies fast.
     this.reasoningEffort = reasoningEffort;
+    this.maxTokens = maxTokens; // 0 = provider default
+    this.waitOnLimit = waitOnLimit; // false when another provider can answer instead
     this.fetch = fetchImpl;
   }
 
@@ -33,7 +35,7 @@ export class OpenAICompatibleAgent {
     // Every model is rate limited. Free tiers reset within seconds, so wait
     // once if the API says the wait is short.
     const wait = retryAfterMs(lastErr?.message);
-    if (!retried && wait !== null && wait <= 4000) {
+    if (this.waitOnLimit && !retried && wait !== null && wait <= 4000) {
       await new Promise((r) => setTimeout(r, wait + 100));
       if (!args.signal?.aborted) return this.complete(args, true);
     }
@@ -50,8 +52,10 @@ export class OpenAICompatibleAgent {
         temperature: this.temperature,
         stream: true,
         ...(this.reasoningEffort ? { reasoning_effort: this.reasoningEffort } : {}),
-        messages,
-        tools: tools.map((t) => ({ type: 'function', function: t })),
+        ...(this.maxTokens ? { max_tokens: this.maxTokens } : {}),
+        // Some providers reject a null content even next to tool calls.
+        messages: messages.map((m) => (m.content == null ? { ...m, content: '' } : m)),
+        ...(tools.length ? { tools: tools.map((t) => ({ type: 'function', function: t })) } : {}),
       }),
     });
     if (!res.ok) {
@@ -65,8 +69,12 @@ export class OpenAICompatibleAgent {
     const calls = [];
     const decoder = new TextDecoder();
     let buffer = '';
+    let raw = '';
+    let events = 0;
     for await (const chunk of res.body) {
-      buffer += decoder.decode(chunk, { stream: true });
+      const piece = decoder.decode(chunk, { stream: true });
+      buffer += piece;
+      if (raw.length < 4000) raw += piece;
       let nl;
       while ((nl = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, nl).trim();
@@ -80,6 +88,7 @@ export class OpenAICompatibleAgent {
         } catch {
           continue;
         }
+        events += 1;
         const delta = evt.choices?.[0]?.delta ?? {};
         if (delta.content) {
           content += delta.content;
@@ -93,6 +102,22 @@ export class OpenAICompatibleAgent {
           if (tc.function?.arguments) calls[i].args += tc.function.arguments;
         }
       }
+    }
+
+    // Some gateways answer a streaming request with one plain JSON body.
+    if (!events) {
+      const body = safeJson(raw.trim());
+      const msg = body.choices?.[0]?.message;
+      if (msg) {
+        if (msg.content) onToken(msg.content);
+        return {
+          content: msg.content ?? '',
+          toolCalls: (msg.tool_calls ?? []).map((c, i) => ({ id: c.id || `call_${i}`, name: c.function?.name ?? '', arguments: safeJson(c.function?.arguments) })),
+        };
+      }
+      const err = new Error(`LLM gave no usable answer: ${raw.slice(0, 300)}`);
+      err.status = 502;
+      throw err;
     }
 
     const toolCalls = calls.filter(Boolean).map((c, i) => ({

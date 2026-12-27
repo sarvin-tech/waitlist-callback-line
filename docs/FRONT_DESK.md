@@ -57,8 +57,25 @@ because Conversation Relay holds a WebSocket open.
 | `CHAT_TOKEN` | Optional: `/demo?token=...` required |
 | `CHAT_DAILY_TURN_CAP` | Chat turns per instance per day (default 400) |
 | `LLM_REASONING_EFFORT` | `low` keeps thinking models fast |
+| `LLM_MAX_TOKENS` | Cap on reply length (300 is plenty for speech) |
+| `LLM_FALLBACK_*`, `LLM_FALLBACK2_*` | Second and third providers (base URL, key, models), used in order when one is rate limited or down |
 | `STT_LANGUAGE`, `DESK_LANGUAGES` | Phone language detection and extra reply voices |
 | `TTS_PROVIDER`, `TTS_VOICE` | Phone voice |
+
+## Conversation self-test
+
+`scripts/selftest-front-desk.js` runs five callers (busy clinic manager, skeptical accountant,
+price haggler, interrupter, a caller who switches Turkish → English → Arabic) and scores each
+conversation: reply length, repeated or canned phrasing, language match, honesty when asked
+whether it is automated, and whether it closed on a written next step with a confirmed email.
+
+```bash
+# callers played by a model (SIM_BASE_URL, SIM_API_KEY, SIM_MODEL), agent run locally
+node scripts/selftest-front-desk.js
+# fixed caller lines against a deployed /demo, paced like real speech
+SELFTEST_URL=https://<host> SELFTEST_TOKEN=<chat token> SELFTEST_SCRIPTED=1 SELFTEST_PAUSE_MS=8000 \
+  node scripts/selftest-front-desk.js
+```
 
 ## Going live on the phone
 

@@ -26,7 +26,7 @@ export function frontDeskRoutes({ config, frontDesk, agentFactory, log }) {
         if (!body.state) return json(send, 200, startChat({ frontDesk })), true;
         if (overCap()) return json(send, 429, { error: 'The demo is busy today. Please write to ' + frontDesk.desk.contactEmail + '.' }), true;
         try {
-          const out = await chatTurn({ frontDesk, agentFactory, state: body.state, text: body.text, log });
+          const out = await chatTurn({ frontDesk, agentFactory, state: body.state, text: body.text, channel: body.channel, heard: body.heard, log });
           return json(send, 200, out), true;
         } catch (err) {
           log('chat turn failed', err.message);
